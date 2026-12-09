@@ -36,8 +36,6 @@ locals {
 
   workers = local.job.workers[var.env]
 
-  # Each argument the spec declares reaches Glue as `--NAME`, and `iceberg` decides whether Glue
-  # loads the Iceberg runtime.
   spec_arguments = merge(
     { for name, value in local.job.arguments : "--${name}" => tostring(value) },
     local.job.iceberg ? { "--datalake-formats" = "iceberg" } : {},

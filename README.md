@@ -35,9 +35,8 @@ checks, the rewriting formatters and the credential-free Terraform check. `task`
 `infra/` needs Terraform at the version `infra/main.tf` requires. `requires-python` is held at the
 Python that Glue runs, because a job built for a higher floor cannot run there.
 
-`lakeworks` resolves from GitHub at a tag, never a branch. A pipeline floating on `main` gets a
-different library on every deploy, and the failure looks like a data problem rather than a
-dependency one.
+`lakeworks` resolves from GitHub at a tag, never a branch. `pyproject.toml` says why, above the
+dependency.
 
 ## Starting from scratch
 
@@ -123,8 +122,7 @@ environments. Nothing in this repo reads the `schedule`, `orchestration`, `maint
 
 **The Glue catalog permissions are generated from the declared `reads` and `writes`.** The job can
 read only the tables it declares reading. It can create or update only the tables it declares
-writing. Adding a table to the spec grants access to its database with no other edit. Least
-privilege stops being discipline and becomes a property of the system.
+writing. Adding a table to the spec grants access to its database with no other edit.
 
 S3 access is coarser than the catalog. The role reads the whole lake bucket and writes anywhere
 under `warehouse/`. The catalog is where the declared boundary holds.
