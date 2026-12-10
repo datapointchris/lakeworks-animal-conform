@@ -69,13 +69,19 @@ def load_source_specs(source_dir: pathlib.Path) -> list[dict]:
         Parsed specs for enabled sources only.
 
     Raises:
-        FileNotFoundError: If the directory was not staged. Not defaulted to an empty list — a run
+        FileNotFoundError: If no directory is at `source_dir`. The message prints the path it resolved
+            to and whether anything else is there, because an unstaged prefix, a different working
+            directory and a file at that path all look the same here. Not defaulted to an empty list — a run
             that conforms zero sources and reports success is indistinguishable from a working one.
         NoEnabledSourceError: If the directory holds no spec with `enabled: true`, for the same
             reason.
     """
     if not source_dir.is_dir():
-        raise FileNotFoundError(f'Source spec directory {source_dir} was not staged. Check --extra-files on the job definition.')
+        found = 'a path that is not a directory' if source_dir.exists() else 'nothing'
+        raise FileNotFoundError(
+            f'Source spec directory {source_dir} resolves to {source_dir.resolve()}, and {found} is there. '
+            f"The job definition's --extra-files (Glue) or --files (EMR) declares what is staged into the working directory."
+        )
 
     specs = [yaml.safe_load(path.read_text()) for path in sorted(source_dir.glob('*.yml'))]
     enabled = [spec for spec in specs if spec['enabled']]
