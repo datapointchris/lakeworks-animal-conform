@@ -124,8 +124,9 @@ environments. Nothing in this repo reads the `schedule`, `orchestration`, `maint
 read only the tables it declares reading. It can create or update only the tables it declares
 writing. Adding a table to the spec grants access to its database with no other edit.
 
-S3 access is coarser than the catalog. The role reads the whole lake bucket and writes anywhere
-under `warehouse/`. The catalog is where the declared boundary holds.
+S3 access is coarser than the catalog. The role reads the whole lake bucket. It writes anywhere
+under the naming module's warehouse prefix for this layer and domain, `warehouse/silver/animal/`,
+which is also the job's Iceberg warehouse. The catalog is where the declared boundary holds.
 
 Hand-writing a policy statement to unblock something breaks that property silently. The job then
 holds access the spec does not account for, and nothing reports it.

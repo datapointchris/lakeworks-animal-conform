@@ -86,11 +86,14 @@ data "aws_iam_policy_document" "task" {
     resources = [local.lake_bucket_arn, "${local.lake_bucket_arn}/*"]
   }
 
+  # The naming module's warehouse prefix is where the platform locates this layer and domain's Glue
+  # database, so a table created there with no explicit location lands inside this grant. The job's
+  # --LAKEWORKS_WAREHOUSE below reads the same output.
   statement {
     sid       = "WriteWarehouse"
     effect    = "Allow"
     actions   = ["s3:PutObject", "s3:DeleteObject", "s3:AbortMultipartUpload"]
-    resources = ["${local.lake_bucket_arn}/warehouse/*"]
+    resources = ["${local.lake_bucket_arn}/${module.naming.warehouse_prefix}/*"]
   }
 
   statement {
@@ -178,7 +181,7 @@ resource "aws_glue_job" "conform" {
     "--enable-glue-datacatalog"          = "true"
     "--enable-continuous-cloudwatch-log" = "true"
     "--enable-metrics"                   = "true"
-    "--LAKEWORKS_WAREHOUSE"              = "s3://${module.naming.lake_bucket}/warehouse/"
+    "--LAKEWORKS_WAREHOUSE"              = "s3://${module.naming.lake_bucket}/${module.naming.warehouse_prefix}/"
     "--LAKEWORKS_ENV"                    = var.env
     "--extra-files"                      = "s3://${local.artifact_prefix}/sources/"
   })
