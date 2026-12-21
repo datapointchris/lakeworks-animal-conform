@@ -9,6 +9,7 @@ The shape dispatch in `conform_source` is the one piece of genuine code. A `shap
 case raises one after the match. Neither falls through to another shape.
 """
 
+import dataclasses as dc
 import enum
 import logging
 import pathlib
@@ -30,8 +31,31 @@ EVENT_OUTCOME = 'outcome'
 
 UNMAPPED = '__unmapped__'
 """Vocabulary values with no mapping land here rather than becoming null, because a null is
-indistinguishable from a value the source never gave. After each write, `run()` logs a warning
-listing each source's outcome type spelling that landed here, with its event count."""
+indistinguishable from a value the source never gave. After each write, `run()` logs a warning for
+each vocabulary in `VOCABULARIES`, listing each source's spelling that landed here with its event
+count."""
+
+
+@dc.dataclass(frozen=True)
+class Vocabulary:
+    """One controlled vocabulary that the job normalizes events against and reports gaps in."""
+
+    table: str
+    """The vocabulary table, spelled as in pipeline.yml's `reads` with the `{env}` placeholder."""
+
+    raw_column: str
+    """Event column holding the source's spelling."""
+
+    out_column: str
+    """Event column that the canonical value is written into."""
+
+
+VOCABULARIES = (
+    Vocabulary('lakeworks_{env}_platform_gold.dim_outcome_type', 'outcome_type_raw', 'outcome_type'),
+    Vocabulary('lakeworks_{env}_platform_gold.dim_breed', 'breed_raw', 'breed'),
+)
+"""Every vocabulary `run()` normalizes and reports, declared once. A new vocabulary is an entry here
+and its table in pipeline.yml's `reads`, which grants the job access to it."""
 
 
 class Shape(enum.Enum):
@@ -356,22 +380,18 @@ def run() -> None:
     spark = lakespark.session('animal-conform')
     specs = load_source_specs(pathlib.Path('sources'))
 
-    outcome_vocab_table = lakespark.resolve_table('lakeworks_{env}_platform_gold.dim_outcome_type')
-    outcome_vocab = read_catalog_table(spark, outcome_vocab_table)
-    breed_vocab = read_catalog_table(spark, lakespark.resolve_table('lakeworks_{env}_platform_gold.dim_breed'))
+    vocabulary_tables = {vocabulary: lakespark.resolve_table(vocabulary.table) for vocabulary in VOCABULARIES}
+    vocabulary_rows = {vocabulary: read_catalog_table(spark, table) for vocabulary, table in vocabulary_tables.items()}
 
     per_source = [conform_source(spark, spec) for spec in specs]
     events = per_source[0]
     for frame in per_source[1:]:
         events = events.unionByName(frame, allowMissingColumns=True)
 
-    events = (
-        events.withColumn('animal_key', surrogate_key('source_id', 'animal_id'))
-        .transform(lambda f: normalise_vocabulary(f, outcome_vocab, 'outcome_type_raw', 'outcome_type'))
-        .transform(lambda f: normalise_vocabulary(f, breed_vocab, 'breed_raw', 'breed'))
-        .withColumn('_conformed_run_id', sf.lit(lakespark.run_id()))
-    )
-    events = deduplicate(events)
+    events = events.withColumn('animal_key', surrogate_key('source_id', 'animal_id'))
+    for vocabulary, rows in vocabulary_rows.items():
+        events = normalise_vocabulary(events, rows, vocabulary.raw_column, vocabulary.out_column)
+    events = deduplicate(events.withColumn('_conformed_run_id', sf.lit(lakespark.run_id())))
 
     target = lakespark.resolve_table('lakeworks_{env}_animal_silver.animal_event')
     assertions = [
@@ -384,13 +404,14 @@ def run() -> None:
     with iceberg.write_audit_publish(spark, target, assertions) as staged:
         events.writeTo(staged).options(**iceberg.run_id_options()).overwrite(sf.lit(True))
 
-    unmapped = unmapped_spellings(events, 'outcome_type_raw', 'outcome_type').collect()
-    if unmapped:
-        listed = '; '.join(f'{row["source_id"]} {row["raw_value"]!r} ({row["events"]} events)' for row in unmapped)
-        log.warning(
-            f'{sum(row["events"] for row in unmapped)} events carry {len(unmapped)} unmapped outcome type spellings: {listed}. '
-            f'Add a row to {outcome_vocab_table} for each, with its source_id, the raw_value as listed and its canonical_value.'
-        )
+    for vocabulary, table in vocabulary_tables.items():
+        unmapped = unmapped_spellings(events, vocabulary.raw_column, vocabulary.out_column).collect()
+        if unmapped:
+            listed = '; '.join(f'{row["source_id"]} {row["raw_value"]!r} ({row["events"]} events)' for row in unmapped)
+            log.warning(
+                f'{sum(row["events"] for row in unmapped)} events carry {len(unmapped)} unmapped {vocabulary.out_column} spellings: '
+                f'{listed}. Add a row to {table} for each, with its source_id, the raw_value as listed and its canonical_value.'
+            )
 
 
 if __name__ == '__main__':

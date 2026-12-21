@@ -94,10 +94,12 @@ The one piece of genuine code is the shape dispatch. It is an enum with a branch
 catch-all. A source declaring a shape with no branch fails the run with a `ValueError`. It never
 falls through to whichever shape was written first.
 
-A spelling with no row in the vocabulary table becomes `__unmapped__`, never null. A null is
-indistinguishable from a value the source never gave. A run that leaves any outcome type unmapped
-logs a warning listing each source's unmapped spelling with its event count. The fix for each
-spelling is a row in `dim_outcome_type` with that `source_id` and `raw_value`.
+`VOCABULARIES` in `jobs/conform.py` declares each vocabulary once: its table, the raw column and the
+canonical column. Outcome type and breed are the two today. A spelling with no row in its vocabulary
+table becomes `__unmapped__`, never null. A null is indistinguishable from a value the source never
+gave. For each vocabulary that a run leaves with any spelling unmapped, the run logs a warning. The
+warning lists each source's unmapped spelling with its event count. The fix for each spelling is a
+row in that vocabulary's table with that `source_id` and `raw_value`.
 
 Every run conforms all of bronze, so its write replaces the table's rows rather than appending to
 them. The write goes through write-audit-publish. The events land on an Iceberg branch, and the
