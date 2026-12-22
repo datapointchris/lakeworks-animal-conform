@@ -29,6 +29,11 @@ log = logging.getLogger(__name__)
 EVENT_INTAKE = 'intake'
 EVENT_OUTCOME = 'outcome'
 
+EVENT_GRAIN = ('animal_key', 'event_at', 'event_type')
+"""Columns that identify one event. `deduplicate` keeps one row per grain and the audit asserts that
+the grain is unique, so both read it here. A window coarser than the audited grain drops distinct
+events, and the audit still passes."""
+
 UNMAPPED = '__unmapped__'
 """Vocabulary values with no mapping land here rather than becoming null, because a null is
 indistinguishable from a value the source never gave. After each write, `run()` logs a warning for
@@ -324,9 +329,9 @@ def deduplicate(events: DataFrame) -> DataFrame:
         events: Event rows, possibly containing duplicates.
 
     Returns:
-        One row per (animal_key, event_at, event_type).
+        One row per `EVENT_GRAIN`.
     """
-    latest = sw.Window.partitionBy('animal_key', 'event_at', 'event_type').orderBy(sf.col('_ingested_at').desc())
+    latest = sw.Window.partitionBy(*EVENT_GRAIN).orderBy(sf.col('_ingested_at').desc())
     return events.withColumn('_rn', sf.row_number().over(latest)).where(sf.col('_rn') == 1).drop('_rn')
 
 
@@ -395,7 +400,7 @@ def run() -> None:
 
     target = lakespark.resolve_table('lakeworks_{env}_animal_silver.animal_event')
     assertions = [
-        iceberg.grain_is_unique('animal_key', 'event_at', 'event_type'),
+        iceberg.grain_is_unique(*EVENT_GRAIN),
         iceberg.rows_arrived(),
     ]
 
