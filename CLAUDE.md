@@ -30,7 +30,7 @@ new door named here beside them.
 
 `infra/main.tf` reads `pipeline.yml` with `yamldecode`. Do not copy a value out of the spec into
 HCL, even one. Do not hand-write an IAM policy statement to unblock something: the Glue catalog
-statements are generated from the spec's `reads` and `writes`.
+and S3 data statements are generated from the spec's `reads` and `writes`.
 
 `jobs/conform.py` does not read `pipeline.yml`. It names each table it reads or writes as a literal,
 spelled as in the spec's `reads` and `writes` with the `{env}` placeholder, and resolves it with
@@ -59,7 +59,9 @@ points the job at a bucket nobody created. Never concatenate a resource name in 
 module is the one place a name is built.
 
 Glue database names are the first segment of each table identifier in the spec's `reads` and
-`writes`, with `{env}` filled.
+`writes`, with `{env}` filled. Each such database gets its own instance of the naming module. That
+instance gives the database's warehouse prefix. A precondition refuses a database name that its
+instance does not build back.
 
 Nothing here reads SSM or another repo's Terraform state. The platform publishes the same names
 under `/lakeworks/{env}/platform/...` for consumers that cannot derive them. Do not add a

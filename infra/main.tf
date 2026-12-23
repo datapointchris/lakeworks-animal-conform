@@ -13,7 +13,7 @@ provider "aws" {
   region = var.region
 
   default_tags {
-    tags = module.naming.tags
+    tags = module.naming["pipeline"].tags
   }
 }
 
@@ -34,6 +34,13 @@ locals {
   read_databases  = toset([for t in local.reads : split(".", t)[0]])
   write_databases = toset([for t in local.writes : split(".", t)[0]])
 
+  # A database's domain and layer are its name's last two segments. The precondition on the task
+  # policy checks that the naming module builds the same name back from them.
+  database_naming = {
+    for db in setunion(local.read_databases, local.write_databases) :
+    db => { domain = reverse(split("_", db))[1], layer = reverse(split("_", db))[0] }
+  }
+
   workers = local.job.workers[var.env]
 
   spec_arguments = merge(
@@ -42,13 +49,27 @@ locals {
   )
 }
 
+# One module block, so the naming module's tag is written once. `pipeline` names this job's own
+# resources. Each other instance is keyed by a database the spec names, and gives that database's
+# warehouse prefix, which `glue_database` and `warehouse_prefix` return only with a layer.
 module "naming" {
   source = "git::https://github.com/datapointchris/terraform-aws-lakeworks-naming.git?ref=v0.2.0"
 
+  for_each = merge(
+    {
+      pipeline = {
+        domain   = local.spec.domain
+        layer    = "silver"
+        pipeline = replace(local.spec.name, "${local.spec.domain}-", "")
+      }
+    },
+    { for db, naming in local.database_naming : db => merge(naming, { pipeline = "" }) },
+  )
+
   env        = var.env
-  domain     = local.spec.domain
-  pipeline   = replace(local.spec.name, "${local.spec.domain}-", "")
-  layer      = "silver"
+  domain     = each.value.domain
+  pipeline   = each.value.pipeline
+  layer      = each.value.layer
   owner      = local.spec.owner
   account_id = local.account
 }
@@ -56,7 +77,7 @@ module "naming" {
 # ---------------------------------------------------------------- identity
 
 resource "aws_iam_role" "task" {
-  name = module.naming.task_role
+  name = module.naming["pipeline"].task_role
 
   assume_role_policy = jsonencode({
     Version = "2012-10-17"
@@ -68,8 +89,8 @@ resource "aws_iam_role" "task" {
   })
 }
 
-# The Glue catalog statements are generated from the spec's `reads` and `writes`. README.md's
-# section on pipeline.yml says what that guarantees.
+# The Glue catalog and S3 data statements are generated from the spec's `reads` and `writes`.
+# README.md's section on pipeline.yml says what that guarantees.
 data "aws_iam_policy_document" "task" {
   # Glue fetches the script and the staged files with this role, from this commit's artifact only.
   statement {
@@ -79,21 +100,37 @@ data "aws_iam_policy_document" "task" {
     resources = ["arn:aws:s3:::${local.artifact_prefix}/*"]
   }
 
+  # A write table is read too: an Iceberg overwrite reads the current metadata and manifests, and
+  # the audit reads the staged branch back.
   statement {
-    sid       = "ReadLakeData"
+    sid       = "ReadDeclaredTableData"
     effect    = "Allow"
-    actions   = ["s3:GetObject", "s3:ListBucket"]
-    resources = [local.lake_bucket_arn, "${local.lake_bucket_arn}/*"]
+    actions   = ["s3:GetObject"]
+    resources = [for t in setunion(local.reads, local.writes) : "${local.lake_bucket_arn}/${local.table_prefix[t]}/*"]
   }
 
-  # The naming module's warehouse prefix is where the platform locates this layer and domain's Glue
-  # database, so a table created there with no explicit location lands inside this grant. The job's
-  # --LAKEWORKS_WAREHOUSE below reads the same output.
   statement {
-    sid       = "WriteWarehouse"
+    sid       = "WriteDeclaredTableData"
     effect    = "Allow"
     actions   = ["s3:PutObject", "s3:DeleteObject", "s3:AbortMultipartUpload"]
-    resources = ["${local.lake_bucket_arn}/${module.naming.warehouse_prefix}/*"]
+    resources = [for t in local.writes : "${local.lake_bucket_arn}/${local.table_prefix[t]}/*"]
+  }
+
+  # Iceberg's S3FileIO checks that a new file is absent before writing it. S3 answers that check
+  # with 404 rather than 403 only to a caller that may list the key.
+  statement {
+    sid       = "ListDeclaredTableData"
+    effect    = "Allow"
+    actions   = ["s3:ListBucket"]
+    resources = [local.lake_bucket_arn]
+
+    condition {
+      test     = "StringLike"
+      variable = "s3:prefix"
+      values = flatten([
+        for t in setunion(local.reads, local.writes) : [local.table_prefix[t], "${local.table_prefix[t]}/*"]
+      ])
+    }
   }
 
   statement {
@@ -134,7 +171,19 @@ data "aws_iam_policy_document" "task" {
     sid       = "Logs"
     effect    = "Allow"
     actions   = ["logs:CreateLogStream", "logs:PutLogEvents", "logs:CreateLogGroup"]
-    resources = ["arn:aws:logs:${var.region}:${local.account}:log-group:${module.naming.log_group}*"]
+    resources = ["arn:aws:logs:${var.region}:${local.account}:log-group:${module.naming["pipeline"].log_group}*"]
+  }
+
+  # A spec database that the naming module does not build back, such as one spelled with a literal
+  # env, would otherwise be granted under a name no platform database carries.
+  lifecycle {
+    precondition {
+      condition = alltrue([for db in keys(local.database_naming) : module.naming[db].glue_database == db])
+      error_message = "pipeline.yml names a database the naming module does not build for env ${var.env}: ${join(", ", [
+        for db in keys(local.database_naming) : "${db} (naming builds ${coalesce(module.naming[db].glue_database, "nothing")})"
+        if module.naming[db].glue_database != db
+      ])}."
+    }
   }
 }
 
@@ -147,7 +196,7 @@ resource "aws_iam_role_policy" "task" {
 # ---------------------------------------------------------------- compute
 
 resource "aws_cloudwatch_log_group" "job" {
-  name = module.naming.log_group
+  name = module.naming["pipeline"].log_group
 
   # Never left unset. CloudWatch bills on ingested volume, and a chatty Spark job at DEBUG can cost
   # more in logs than in compute.
@@ -155,7 +204,7 @@ resource "aws_cloudwatch_log_group" "job" {
 }
 
 resource "aws_glue_job" "conform" {
-  name              = module.naming.glue_job
+  name              = module.naming["pipeline"].glue_job
   role_arn          = aws_iam_role.task.arn
   glue_version      = local.job.glue_version
   worker_type       = local.job.worker_type
@@ -181,7 +230,7 @@ resource "aws_glue_job" "conform" {
     "--enable-glue-datacatalog"          = "true"
     "--enable-continuous-cloudwatch-log" = "true"
     "--enable-metrics"                   = "true"
-    "--LAKEWORKS_WAREHOUSE"              = "s3://${module.naming.lake_bucket}/${module.naming.warehouse_prefix}/"
+    "--LAKEWORKS_WAREHOUSE"              = "s3://${module.naming["pipeline"].lake_bucket}/${module.naming["pipeline"].warehouse_prefix}/"
     "--LAKEWORKS_ENV"                    = var.env
     "--extra-files"                      = "s3://${local.artifact_prefix}/sources/"
   })

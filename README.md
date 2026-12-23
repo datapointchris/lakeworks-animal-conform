@@ -122,13 +122,18 @@ spec. Each table name carries an `{env}` placeholder that `-var env` fills, so o
 environments. Nothing in this repo reads the `schedule`, `orchestration`, `maintenance` or
 `alerts` blocks.
 
-**The Glue catalog permissions are generated from the declared `reads` and `writes`.** The job can
-read only the tables it declares reading. It can create or update only the tables it declares
-writing. Adding a table to the spec grants access to its database with no other edit.
+**The Glue catalog and S3 permissions are both generated from the declared `reads` and `writes`.**
+The job can read only the tables it declares reading. It can create or update only the tables it
+declares writing. Adding a table to the spec grants access to its database and its data with no
+other edit.
 
-S3 access is coarser than the catalog. The role reads the whole lake bucket. It writes anywhere
-under the naming module's warehouse prefix for this layer and domain, `warehouse/silver/animal/`,
-which is also the job's Iceberg warehouse. The catalog is where the declared boundary holds.
+Each table's S3 grant covers its database's location followed by the table's name. Iceberg places a
+table created with no `LOCATION` there. `lakeworks-platform-core` locates each database at the
+naming module's warehouse prefix for its layer and domain. So the job reads `shelter_feed` under
+`warehouse/bronze/animal/shelter_feed/`. The role reads its read and write tables, writes only its
+write tables, and lists keys only under those prefixes. When a table's creator gives it an explicit
+`LOCATION` elsewhere, its data sits outside the grant. The job then fails on that table with
+`AccessDenied`.
 
 Hand-writing a policy statement to unblock something breaks that property silently. The job then
 holds access the spec does not account for, and nothing reports it.
