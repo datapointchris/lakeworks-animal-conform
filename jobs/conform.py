@@ -11,8 +11,10 @@ case raises one after the match. Neither falls through to another shape.
 
 import dataclasses as dc
 import enum
+import inspect
 import logging
 import pathlib
+from collections.abc import Callable
 
 import yaml
 from pyspark.sql import Column
@@ -28,11 +30,6 @@ log = logging.getLogger(__name__)
 
 EVENT_INTAKE = 'intake'
 EVENT_OUTCOME = 'outcome'
-
-EVENT_GRAIN = ('animal_key', 'event_at', 'event_type')
-"""Columns that identify one event. `deduplicate` keeps one row per grain and the audit asserts that
-the grain is unique, so both read it here. A window coarser than the audited grain drops distinct
-events, and the audit still passes."""
 
 UNMAPPED = '__unmapped__'
 """Vocabulary values with no mapping land here rather than becoming null, because a null is
@@ -75,6 +72,19 @@ class Shape(enum.Enum):
 
 class NoEnabledSourceError(Exception):
     """The staged source directory holds no spec with `enabled: true`."""
+
+
+@dc.dataclass(frozen=True)
+class DeclaredAudit:
+    """The audit that pipeline.yml declares under `orchestration.audit.assertions`."""
+
+    grain: tuple[str, ...]
+    """Columns that identify one event, from the spec's `grain_is_unique` entry. `deduplicate` keeps
+    one row per grain and the audit asserts that the grain is unique, so both read it here. A window
+    coarser than the audited grain drops distinct events, and the audit still passes."""
+
+    assertions: list[iceberg.Assertion]
+    """One assertion per declared entry, in the spec's order."""
 
 
 # ---------------------------------------------------------------- impure: read the world
@@ -123,6 +133,31 @@ def load_source_specs(source_dir: pathlib.Path) -> list[dict]:
     return enabled
 
 
+def load_pipeline_spec(path: pathlib.Path) -> dict:
+    """Read the staged pipeline.yml. Every read of the pipeline spec in the job goes through here.
+
+    The Glue job's `--extra-files` default argument in `infra/main.tf` stages the artifact's
+    `pipeline.yml` into the working directory beside `sources/`.
+
+    Args:
+        path: The staged spec.
+
+    Returns:
+        The parsed spec.
+
+    Raises:
+        FileNotFoundError: If no file is at `path`. The message prints the path it resolved to and
+            whether anything else is there.
+    """
+    if not path.is_file():
+        found = 'a path that is not a file' if path.exists() else 'nothing'
+        raise FileNotFoundError(
+            f'Pipeline spec {path} resolves to {path.resolve()}, and {found} is there. '
+            f"The job definition's --extra-files (Glue) or --files (EMR) declares what is staged into the working directory."
+        )
+    return yaml.safe_load(path.read_text())
+
+
 def read_catalog_table(spark: SparkSession, identifier: str) -> DataFrame:
     """Read one table from the catalog. Every catalog read in the job goes through here.
 
@@ -152,6 +187,60 @@ def read_bronze(spark: SparkSession, source_id: str, feed: str) -> DataFrame:
 
 
 # ---------------------------------------------------------------- pure: the transformation
+
+
+def assertion_builders() -> dict[str, Callable[..., iceberg.Assertion]]:
+    """List the `lakeworks.iceberg` functions that build an assertion, by name.
+
+    A function counts when its return annotation is `iceberg.Assertion`. So a spec cannot declare
+    one of the library's other functions, such as `maintain`.
+
+    Returns:
+        Each assertion builder, keyed by its function name.
+    """
+    return {
+        name: function
+        for name, function in inspect.getmembers(iceberg, inspect.isfunction)
+        if inspect.signature(function, eval_str=True).return_annotation is iceberg.Assertion
+    }
+
+
+def declared_audit(pipeline_spec: dict) -> DeclaredAudit:
+    """Build the audit that the pipeline spec declares.
+
+    Each entry of `orchestration.audit.assertions` names a `lakeworks.iceberg` assertion builder. A
+    bare string calls the builder with no arguments. A one-key mapping passes its list as the
+    builder's positional arguments.
+
+    Args:
+        pipeline_spec: The parsed pipeline.yml.
+
+    Returns:
+        The declared assertions, and the grain that the `grain_is_unique` entry names.
+
+    Raises:
+        ValueError: If an entry names no assertion builder, or no entry is `grain_is_unique`.
+    """
+    builders = assertion_builders()
+    grain_builder = iceberg.grain_is_unique.__name__
+    grain: tuple[str, ...] | None = None
+    assertions = []
+    for entry in pipeline_spec['orchestration']['audit']['assertions']:
+        name, arguments = (entry, []) if isinstance(entry, str) else next(iter(entry.items()))
+        if name not in builders:
+            raise ValueError(
+                f'pipeline.yml declares the assertion {name!r} under orchestration.audit.assertions, and lakeworks.iceberg '
+                f'builds no assertion of that name. It builds: {", ".join(sorted(builders))}.'
+            )
+        assertions.append(builders[name](*arguments))
+        if name == grain_builder:
+            grain = tuple(arguments)
+    if grain is None:
+        raise ValueError(
+            f'pipeline.yml declares no {grain_builder} entry under orchestration.audit.assertions, so the job has no grain '
+            f'to deduplicate events on. Add `- {grain_builder}: [<column>, ...]` naming the columns that identify one event.'
+        )
+    return DeclaredAudit(grain, assertions)
 
 
 def project(frame: DataFrame, mapping: dict[str, str]) -> DataFrame:
@@ -319,7 +408,7 @@ def surrogate_key(*columns: str) -> Column:
     return sf.xxhash64(sf.concat_ws('||', *[sf.coalesce(sf.col(c), sf.lit('')) for c in columns]))
 
 
-def deduplicate(events: DataFrame) -> DataFrame:
+def deduplicate(events: DataFrame, grain: tuple[str, ...]) -> DataFrame:
     """Keep the most recently ingested copy of each event.
 
     Sources republish. The same event arriving twice with different ingestion timestamps is normal,
@@ -327,11 +416,12 @@ def deduplicate(events: DataFrame) -> DataFrame:
 
     Args:
         events: Event rows, possibly containing duplicates.
+        grain: Columns that identify one event, as `DeclaredAudit.grain` holds them.
 
     Returns:
-        One row per `EVENT_GRAIN`.
+        One row per grain.
     """
-    latest = sw.Window.partitionBy(*EVENT_GRAIN).orderBy(sf.col('_ingested_at').desc())
+    latest = sw.Window.partitionBy(*grain).orderBy(sf.col('_ingested_at').desc())
     return events.withColumn('_rn', sf.row_number().over(latest)).where(sf.col('_rn') == 1).drop('_rn')
 
 
@@ -384,6 +474,7 @@ def run() -> None:
     """Conform every enabled source and publish through write-audit-publish."""
     spark = lakespark.session('animal-conform')
     specs = load_source_specs(pathlib.Path('sources'))
+    audit = declared_audit(load_pipeline_spec(pathlib.Path('pipeline.yml')))
 
     vocabulary_tables = {vocabulary: lakespark.resolve_table(vocabulary.table) for vocabulary in VOCABULARIES}
     vocabulary_rows = {vocabulary: read_catalog_table(spark, table) for vocabulary, table in vocabulary_tables.items()}
@@ -396,17 +487,13 @@ def run() -> None:
     events = events.withColumn('animal_key', surrogate_key('source_id', 'animal_id'))
     for vocabulary, rows in vocabulary_rows.items():
         events = normalise_vocabulary(events, rows, vocabulary.raw_column, vocabulary.out_column)
-    events = deduplicate(events.withColumn('_conformed_run_id', sf.lit(lakespark.run_id())))
+    events = deduplicate(events.withColumn('_conformed_run_id', sf.lit(lakespark.run_id())), audit.grain)
 
     target = lakespark.resolve_table('lakeworks_{env}_animal_silver.animal_event')
-    assertions = [
-        iceberg.grain_is_unique(*EVENT_GRAIN),
-        iceberg.rows_arrived(),
-    ]
 
     # Every run conforms all of bronze, so the write replaces the table's rows. An append would add a
     # second copy of every event already published.
-    with iceberg.write_audit_publish(spark, target, assertions) as staged:
+    with iceberg.write_audit_publish(spark, target, audit.assertions) as staged:
         events.writeTo(staged).options(**iceberg.run_id_options()).overwrite(sf.lit(True))
 
     for vocabulary, table in vocabulary_tables.items():

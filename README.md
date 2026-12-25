@@ -68,9 +68,12 @@ job uses are `lakeworks-platform-core`'s, so that repo is applied first.
 
 `apply` creates the role, its policy, the log group and the Glue job. It uploads nothing. Glue reads
 the script from `s3://<ops bucket>/artifacts/animal-conform/<artifact_sha>/jobs/conform.py`.
-`--extra-files` stages `<artifact_sha>/sources/` from the same prefix, and the job reads the source
-specs from `sources/` in its working directory. Those specs are the YAML files of
-`lakeworks-animal-sources`. Both have to be at those paths before the first run. A run whose
+`--extra-files` stages `<artifact_sha>/sources/` and `<artifact_sha>/pipeline.yml` from the same
+prefix. The job reads the source specs from `sources/` in its working directory. It reads its audit
+from `pipeline.yml` beside them. The source specs are the YAML files of `lakeworks-animal-sources`.
+`pipeline.yml` is this repo's, at the same commit as the script. All three have to be at those
+paths before the first run. When `pipeline.yml` was never staged, the run raises
+`FileNotFoundError` before it reads a table. A run whose
 `sources/` was never staged raises `FileNotFoundError` rather than conforming zero sources. A run
 that conforms nothing and reports success looks exactly like a working one.
 
@@ -102,10 +105,14 @@ warning lists each source's unmapped spelling with its event count. The fix for 
 row in that vocabulary's table with that `source_id` and `raw_value`.
 
 Every run conforms all of bronze, so its write replaces the table's rows rather than appending to
-them. The write goes through write-audit-publish. The events land on an Iceberg branch, and the
-branch is published only if two assertions hold: the grain of animal key, event time and event type
-is unique, and rows arrived. A failed audit leaves the branch in place for inspection and the
-published table untouched.
+them. The write goes through write-audit-publish. The events land on an Iceberg branch. The job
+publishes the branch only if every declared assertion holds. `pipeline.yml` declares them under
+`orchestration.audit.assertions`, and today it declares two. The first requires one row per animal
+key, event time and event type. The second requires that rows arrived. Each entry names the
+`lakeworks.iceberg` function that builds it, and the job refuses a name that the library does not
+build. The job also deduplicates events on the grain that the `grain_is_unique` entry names, so the
+window and the audit cannot disagree. A failed audit leaves the branch in place for inspection and
+the published table untouched.
 
 ## `pipeline.yml` — the spec Terraform reads rather than restates
 
@@ -119,8 +126,11 @@ environment, the timeout and the concurrency limit, and it checks the job's `typ
 job's `arguments` reaches Glue as `--NAME`, and `iceberg` decides whether Glue loads the Iceberg
 runtime. The warehouse and the staged files are derived here and cannot be redirected from the
 spec. Each table name carries an `{env}` placeholder that `-var env` fills, so one spec drives both
-environments. Nothing in this repo reads the `schedule`, `orchestration`, `maintenance` or
-`alerts` blocks.
+environments.
+
+`jobs/conform.py` reads one part of the spec, `orchestration.audit.assertions`, from the copy staged
+with it. Nothing in this repo reads the `schedule`, `maintenance` or `alerts` blocks, or
+`orchestration`'s `pattern` and `on_fail`.
 
 **The Glue catalog and S3 permissions are both generated from the declared `reads` and `writes`.**
 The job can read only the tables it declares reading. It can create or update only the tables it

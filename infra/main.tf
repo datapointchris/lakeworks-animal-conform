@@ -232,7 +232,7 @@ resource "aws_glue_job" "conform" {
     "--enable-metrics"                   = "true"
     "--LAKEWORKS_WAREHOUSE"              = "s3://${module.naming["pipeline"].lake_bucket}/${module.naming["pipeline"].warehouse_prefix}/"
     "--LAKEWORKS_ENV"                    = var.env
-    "--extra-files"                      = "s3://${local.artifact_prefix}/sources/"
+    "--extra-files"                      = "s3://${local.artifact_prefix}/sources/,s3://${local.artifact_prefix}/pipeline.yml"
   })
 
   lifecycle {

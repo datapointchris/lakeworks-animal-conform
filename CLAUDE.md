@@ -21,6 +21,7 @@ attaches, once.
 - **Catalog reads** go only through `read_catalog_table`. `read_bronze` and the vocabulary lookups
   in `run()` call it; nothing else calls `spark.table`.
 - **The staged source specs** are read from disk only by `load_source_specs`.
+- **The staged `pipeline.yml`** is read from disk only by `load_pipeline_spec`.
 - **The silver write** goes only through `iceberg.write_audit_publish`, in the `lakeworks` library.
 
 There are no sanctioned exceptions. A new read or write gets a call through one of these, or a
@@ -32,10 +33,16 @@ new door named here beside them.
 HCL, even one. Do not hand-write an IAM policy statement to unblock something: the Glue catalog
 and S3 data statements are generated from the spec's `reads` and `writes`.
 
-`jobs/conform.py` does not read `pipeline.yml`. It names each table it reads or writes as a literal,
-spelled as in the spec's `reads` and `writes` with the `{env}` placeholder, and resolves it with
-`lakespark.resolve_table`. A table renamed in the spec is renamed in `jobs/conform.py` too, or the
-job reaches a table its grant does not cover.
+`jobs/conform.py` reads the staged `pipeline.yml` for its audit alone. `declared_audit` builds the
+write-audit-publish assertions from `orchestration.audit.assertions`. `deduplicate` takes its grain
+from the `grain_is_unique` entry in that list. Do not write an assertion or the event grain as a
+Python literal. A new assertion is an entry in the spec, naming a `lakeworks.iceberg` function that
+returns an `Assertion`.
+
+The job does not read its table names from the spec. It names each table it reads or writes as a
+literal, spelled as in the spec's `reads` and `writes` with the `{env}` placeholder, and resolves it
+with `lakespark.resolve_table`. When the spec renames a table, rename it in `jobs/conform.py` too.
+Otherwise the job reaches a table that its grant does not cover.
 
 README.md's section on `pipeline.yml` says why.
 
