@@ -7,7 +7,7 @@ requires-python = ">=3.11"          # Glue 5.0 ships Python 3.11; a higher floor
 # Pinned by tag, never by branch. A pipeline floating on main gets a different library on every
 # deploy, and the resulting failure looks like a data problem rather than a dependency one.
 dependencies = [
-    "lakeworks @ git+https://github.com/datapointchris/lakeworks-platform-lib@v0.3.0",
+    "lakeworks @ git+https://github.com/datapointchris/lakeworks-platform-lib@v0.4.0",
     "pyyaml>=6.0",
 ]
 
@@ -15,6 +15,7 @@ dependencies = [
 dev = [
     "pyspark==3.5.4",               # matches Glue 5.0 exactly
     "mypy>=1.10.0",
+    "types-PyYAML>=6.0",
     "pytest>=8.0",
     "ruff==0.17.1",
 ]
