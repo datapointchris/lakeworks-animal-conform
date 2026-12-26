@@ -45,10 +45,11 @@ terraform -chdir=infra init -backend=false   # providers and the naming module; 
 terraform -chdir=infra validate              # fails if pipeline.yml lacks a key the module reads
 
 # Everything below reaches AWS, as whatever credentials the shell holds.
+ENV=dev                                      # the one place the environment is typed; dev or prod
 terraform -chdir=infra init \
   -backend-config="bucket=lakeworks-tfstate-<management-account-id>" \
-  -backend-config="key=dev/animal/conform/terraform.tfstate"   # the env here matches -var env
-terraform -chdir=infra apply -var env=dev -var artifact_sha=$(git rev-parse --short HEAD)
+  -backend-config="key=$ENV/animal/conform/terraform.tfstate"
+terraform -chdir=infra apply -var env="$ENV" -var artifact_sha=$(git rev-parse --short HEAD)
 terraform -chdir=infra output glue_job_name  # the name Glue holds the job under
 ```
 
@@ -58,9 +59,9 @@ the module reads that the spec lacks. It does not run the precondition that refu
 
 The backend is partial. `infra/backend.tf` leaves out the bucket and the key, because a backend
 block cannot read a variable and both vary. The bucket's name carries an account id, and the key
-carries the environment, so both are passed at init. The key's env segment has to match
-`-var env`. A `prod` deploy is initialized with `key=prod/animal/conform/terraform.tfstate`, and a
-mismatch records one environment's resources in the other's state.
+carries the environment, so both are passed at init. The key's env segment and `-var env` both read
+`ENV`, so one environment's resources are never recorded in the other's state. A `prod` deploy sets
+`ENV=prod` and runs the same commands.
 
 The provider assumes no role. The job lands in the account the shell's credentials resolve to, and
 the bucket names the naming module builds carry that account's id. The buckets and databases the
