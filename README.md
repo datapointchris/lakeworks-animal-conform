@@ -150,7 +150,8 @@ holds access the spec does not account for, and nothing reports it.
 
 ## `infra/` — the Terraform lives beside the code it deploys
 
-One PR changes the job and its infrastructure together, and the deploy is atomic. The arrangement
+One PR changes the job and its infrastructure together. Its deploy is two steps: upload that
+commit's artifact to the ops bucket, then apply with the same `artifact_sha`. The arrangement
 fits because this pipeline owns its Glue job, its role and its state exclusively. The lakeworks
 design calls it Type A.
 
@@ -162,7 +163,7 @@ the other one for the sake of consistency.
 
 | | Terraform beside the code | Terraform in its own repo |
 | --- | --- | --- |
-| A code and infrastructure change | One PR, deployed atomically | Two PRs, and the order matters |
+| A code and infrastructure change | One PR, deployed as an artifact upload then an apply naming the same sha | Two PRs, and the order matters |
 | A module version bump across pipelines | One PR per pipeline | One PR |
 | A resource two pipelines share | Has no owner | The infra repo owns it |
 | Blast radius of an apply | One pipeline | Every pipeline in the repo |
